@@ -13,6 +13,10 @@ public class TermUtil {
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extra);
 }
 '@
@@ -74,8 +78,23 @@ function Test-Hwnd([IntPtr]$h) {
 function Focus-Hwnd([IntPtr]$h) {
   if (-not (Test-Hwnd $h)) { return $false }
   [TermUtil]::ShowWindow($h, 9) | Out-Null   # SW_RESTORE
+
+  # 关键：SetForegroundWindow 会被 Windows 前台锁拦截（后台进程无权抢前台）。
+  # 用 AttachThreadInput 把本线程临时挂到当前前台线程的输入队列上，从而绕过前台锁。
+  $fg = [TermUtil]::GetForegroundWindow()
+  [uint32]$fgPid = 0
+  $fgThread = [TermUtil]::GetWindowThreadProcessId($fg, [ref]$fgPid)
+  $myThread = [TermUtil]::GetCurrentThreadId()
+  if ($fgThread -ne 0 -and $myThread -ne 0 -and $fgThread -ne $myThread) {
+    [TermUtil]::AttachThreadInput($myThread, $fgThread, $true) | Out-Null
+    [TermUtil]::SetForegroundWindow($h) | Out-Null
+    [TermUtil]::BringWindowToTop($h) | Out-Null
+    [TermUtil]::AttachThreadInput($myThread, $fgThread, $false) | Out-Null
+  }
   [TermUtil]::SetForegroundWindow($h) | Out-Null
-  # release the Alt key to clear Windows' foreground-lock, then retry
+  [TermUtil]::BringWindowToTop($h) | Out-Null
+
+  # 兜底：释放 Alt 键以清除前台锁，再试一次
   [TermUtil]::keybd_event(0x12, 0, 0, [IntPtr]::Zero)
   [TermUtil]::keybd_event(0x12, 0, 2, [IntPtr]::Zero)
   [TermUtil]::SetForegroundWindow($h) | Out-Null

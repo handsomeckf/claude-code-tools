@@ -20,26 +20,22 @@ if (-not (Test-Hwnd $tab)) {
 }
 $tabHex = '0x{0:X}' -f $tab.ToInt64()
 
-# 2) Write a per-session launcher so THIS toast focuses THIS terminal,
-#    independent of any other session's notification.
-$vbsPath = Join-Path $PSScriptRoot "focus-terminal-$shellPid.vbs"
+# 2) Build the launch arguments. 点击通知后，Windows 会用 powershell.exe 直接运行
+#    focus-terminal.ps1（BurntToast 的默认 AppId 就指向 powershell.exe，Foreground
+#    激活会把 Launch 字符串作为 powershell.exe 的参数）。不经过 vbs 中转，因此
+#    直接启动的 powershell 进程拥有前台权限，SetForegroundWindow 不会被前台锁拦下。
 $focusScript = Join-Path $PSScriptRoot 'focus-terminal.ps1'
-$vbsBody = @"
-Set shell = CreateObject("WScript.Shell")
-shell.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -File ""$focusScript"" -Tab $tabHex -ShellPid $shellPid", 0, False
-"@
-Set-Content -Path $vbsPath -Value $vbsBody -Encoding ascii
+$launch = '-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File "{0}" -Tab {1} -ShellPid {2}' -f $focusScript, $tabHex, $shellPid
 
-# 3) Sweep launchers from sessions that ended more than a day ago.
+# 3) 清理旧版（vbs 方案）遗留的跳转器
 Get-ChildItem (Join-Path $PSScriptRoot 'focus-terminal-*.vbs') -ErrorAction SilentlyContinue |
-    Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-1) } |
     Remove-Item -Force -ErrorAction SilentlyContinue
 
-# 4) Show the toast. Clicking anywhere runs the per-session .vbs above.
+# 4) Show the toast. Clicking runs the focus script above.
 Import-Module BurntToast -ErrorAction SilentlyContinue
 $textTitle = New-BTText -Text $Title
 $textMsg   = New-BTText -Text $Message
 $binding   = New-BTBinding -Children $textTitle, $textMsg
 $visual    = New-BTVisual -BindingGeneric $binding
-$content   = New-BTContent -Visual $visual -Launch $vbsPath -ActivationType Protocol
+$content   = New-BTContent -Visual $visual -Launch $launch -ActivationType Foreground
 Submit-BTNotification -Content $content
