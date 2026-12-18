@@ -9,7 +9,7 @@ if [ -z "$sid" ]; then
   exit 1
 fi
 
-claude_bin="$(command -v claude || true)"
+claude_bin="$(command -v claude || command -v claude.exe || command -v claude.cmd || true)"
 if [ -z "$claude_bin" ]; then
   echo "forkwin: 在 PATH 中找不到 claude 可执行文件。" >&2
   exit 1
