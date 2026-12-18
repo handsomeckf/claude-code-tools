@@ -19,7 +19,7 @@ if ($PSVersionTable.PSEdition -ne 'Core') {
         $pwshExe = $cands | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
     }
     if ($pwshExe) {
-        & $pwshExe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath @args
+        & $pwshExe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -Title $Title -Message $Message
         exit
     }
 }
