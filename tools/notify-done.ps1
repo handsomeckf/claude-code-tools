@@ -3,16 +3,45 @@
     [string]$Message = "任务完成了，点这条通知回到终端"
 )
 
+# 必须用 PowerShell 7 (pwsh) 来弹通知：
+# BurntToast 在 pwsh 7 下加载的是 net5.0 版 toolkit —— 点击通知时 Windows 会直接以
+# Launch 参数启动 pwsh.exe，脚本能正常执行；
+# 而在 Windows PowerShell 5.1 下加载的是 net461 版 toolkit，注册的是老式 COM 激活器
+# (powershell.exe -ToastActivated)，点击时 Launch 参数不会被执行，只会闪一个黑框。
+# 钩子命令用的是 powershell.exe，这里自动转交给 pwsh 7 重新执行本脚本。
+if ($PSVersionTable.PSEdition -ne 'Core') {
+    $pwshExe = (Get-Command pwsh.exe -ErrorAction SilentlyContinue).Source
+    if (-not $pwshExe) {
+        $cands = @(
+            (Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'),
+            (Join-Path ${env:ProgramFiles(x86)} 'PowerShell\7\pwsh.exe'),
+            (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\pwsh.exe')
+        )
+        $pwshExe = $cands | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+    }
+    if ($pwshExe) {
+        & $pwshExe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath @args
+        exit
+    }
+}
+
 $ErrorActionPreference = 'SilentlyContinue'
 . (Join-Path $PSScriptRoot 'terminal-util.ps1')
 
 # 1) Locate the terminal tab running this Claude session.
 $tab = [IntPtr]::Zero
 $shellPid = 0
-$shell = Get-ClaudeShellProcess
-if ($shell) {
-    $shellPid = $shell.Id
-    $tab = Get-TabHwnd $shell.Id
+$found = Get-ClaudeTerminalTab
+if ($found) {
+    $shellPid = $found.ShellPid
+    $tab = $found.Hwnd
+}
+if (-not (Test-Hwnd $tab)) {
+    $shell = Get-ClaudeShellProcess
+    if ($shell) {
+        $shellPid = $shell.Id
+        $tab = Get-TabHwnd $shell.Id
+    }
 }
 if (-not (Test-Hwnd $tab)) {
     $wt = Get-Process WindowsTerminal -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -20,10 +49,8 @@ if (-not (Test-Hwnd $tab)) {
 }
 $tabHex = '0x{0:X}' -f $tab.ToInt64()
 
-# 2) Build the launch arguments. 点击通知后，Windows 会用 powershell.exe 直接运行
-#    focus-terminal.ps1（BurntToast 的默认 AppId 就指向 powershell.exe，Foreground
-#    激活会把 Launch 字符串作为 powershell.exe 的参数）。不经过 vbs 中转，因此
-#    直接启动的 powershell 进程拥有前台权限，SetForegroundWindow 不会被前台锁拦下。
+# 2) Build the launch arguments. 点击通知后，Windows 会用 pwsh.exe 直接运行
+#    focus-terminal.ps1，把当前会话所在的 Windows Terminal 标签页带到前台。
 $focusScript = Join-Path $PSScriptRoot 'focus-terminal.ps1'
 $launch = '-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File "{0}" -Tab {1} -ShellPid {2}' -f $focusScript, $tabHex, $shellPid
 

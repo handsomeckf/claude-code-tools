@@ -20,4 +20,13 @@ if (-not (Test-Hwnd $hwnd)) {
     if ($wt -and $wt.MainWindowHandle -ne 0) { $hwnd = [IntPtr]$wt.MainWindowHandle }
 }
 
-if (Test-Hwnd $hwnd) { Focus-Hwnd $hwnd | Out-Null }
+if (Test-Hwnd $hwnd) {
+    # 点击通知的瞬间，前台窗口是通知弹窗本身（ShellExperienceHost），此时抢前台可能被拒；
+    # 弹窗收起后才会放行。所以重试几次，直到前台确实切到目标窗口。
+    for ($i = 0; $i -lt 15; $i++) {
+        if ([TermUtil]::GetForegroundWindow() -eq $hwnd) { break }
+        Focus-Hwnd $hwnd | Out-Null
+        Start-Sleep -Milliseconds 150
+        if ([TermUtil]::GetForegroundWindow() -eq $hwnd) { break }
+    }
+}
