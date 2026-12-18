@@ -3,12 +3,11 @@
     [string]$Message = "任务完成了，点这条通知回到终端"
 )
 
-# 必须用 PowerShell 7 (pwsh) 来弹通知：
-# BurntToast 在 pwsh 7 下加载的是 net5.0 版 toolkit —— 点击通知时 Windows 会直接以
-# Launch 参数启动 pwsh.exe，脚本能正常执行；
-# 而在 Windows PowerShell 5.1 下加载的是 net461 版 toolkit，注册的是老式 COM 激活器
-# (powershell.exe -ToastActivated)，点击时 Launch 参数不会被执行，只会闪一个黑框。
-# 钩子命令用的是 powershell.exe，这里自动转交给 pwsh 7 重新执行本脚本。
+# 用 PowerShell 7 (pwsh) 来弹通知：BurntToast 在 pwsh 7 下加载 net5.0 版 toolkit，
+# 通知显示与交互更稳定。钩子命令用的是 powershell.exe，这里自动转交给 pwsh 7 重新执行。
+# 点击通知后的“聚焦终端”动作改由 claude-focus:// 协议处理（install.ps1 负责注册，
+# 点击后由 wscript.exe 运行 focus-protocol.vbs，再静默启动 focus-terminal.ps1），
+# 与本脚本的 BurntToast 激活机制解耦，不依赖 pwsh 版本、也不会弹多余的窗口。
 if ($PSVersionTable.PSEdition -ne 'Core') {
     $pwshExe = (Get-Command pwsh.exe -ErrorAction SilentlyContinue).Source
     if (-not $pwshExe) {
@@ -49,10 +48,9 @@ if (-not (Test-Hwnd $tab)) {
 }
 $tabHex = '0x{0:X}' -f $tab.ToInt64()
 
-# 2) Build the launch arguments. 点击通知后，Windows 会用 pwsh.exe 直接运行
-#    focus-terminal.ps1，把当前会话所在的 Windows Terminal 标签页带到前台。
-$focusScript = Join-Path $PSScriptRoot 'focus-terminal.ps1'
-$launch = '-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File "{0}" -Tab {1} -ShellPid {2}' -f $focusScript, $tabHex, $shellPid
+# 2) 构造点击跳转 URI。claude-focus:// 协议由 install.ps1 注册，
+#    点击后由 wscript.exe 运行 focus-protocol.vbs，再静默启动 focus-terminal.ps1。
+$launch = 'claude-focus://{0}/{1}' -f $tabHex, $shellPid
 
 # 3) 清理旧版（vbs 方案）遗留的跳转器
 Get-ChildItem (Join-Path $PSScriptRoot 'focus-terminal-*.vbs') -ErrorAction SilentlyContinue |
@@ -64,5 +62,5 @@ $textTitle = New-BTText -Text $Title
 $textMsg   = New-BTText -Text $Message
 $binding   = New-BTBinding -Children $textTitle, $textMsg
 $visual    = New-BTVisual -BindingGeneric $binding
-$content   = New-BTContent -Visual $visual -Launch $launch -ActivationType Foreground
+$content   = New-BTContent -Visual $visual -Launch $launch -ActivationType Protocol
 Submit-BTNotification -Content $content

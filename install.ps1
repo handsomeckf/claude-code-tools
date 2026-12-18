@@ -30,9 +30,20 @@ New-Item -ItemType Directory -Force -Path $toolsDest, $commandsDest | Out-Null
 # 1) tools / commands
 Copy-Item -Path (Join-Path $repoRoot 'tools\*') -Destination $toolsDest -Force
 Copy-Item -Path (Join-Path $repoRoot 'commands\*') -Destination $commandsDest -Force
-Write-Host '[1/4] 已复制 tools/ 与 commands/'
+Write-Host '[1/5] 已复制 tools/ 与 commands/'
 
-# 2) chat 函数
+# 2) claude-focus:// 协议（点击通知跳回终端）
+$protoKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Classes\claude-focus')
+$protoKey.SetValue('', 'URL:claude-focus Protocol')
+$protoKey.SetValue('URL Protocol', '')
+$cmdKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Classes\claude-focus\shell\open\command')
+$vbsPath = Join-Path $toolsDest 'focus-protocol.vbs'
+$cmdKey.SetValue('', 'wscript.exe "' + $vbsPath + '" "%1"')
+$protoKey.Close()
+$cmdKey.Close()
+Write-Host '[2/5] 已注册 claude-focus:// 协议（点击通知跳回终端）'
+
+# 3) chat 函数
 $profileDir = Split-Path -Path $ProfilePath -Parent
 if ($profileDir -and -not (Test-Path -LiteralPath $profileDir)) {
     New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
@@ -42,7 +53,7 @@ if (Test-Path -LiteralPath $ProfilePath) {
     $profileText = Get-Content -LiteralPath $ProfilePath -Raw -ErrorAction SilentlyContinue
 }
 if ($profileText -and ($profileText -match '(?m)^\s*function\s+chat\b')) {
-    Write-Host '[2/4] PowerShell 配置中已有 chat 函数，跳过'
+    Write-Host '[3/5] PowerShell 配置中已有 chat 函数，跳过'
 } else {
     $chatBlock = @'
 
@@ -50,7 +61,7 @@ if ($profileText -and ($profileText -match '(?m)^\s*function\s+chat\b')) {
 function chat { & (Join-Path $env:USERPROFILE '.claude\tools\chat.ps1') @args }
 '@
     Add-Content -LiteralPath $ProfilePath -Value $chatBlock -Encoding UTF8
-    Write-Host "[2/4] 已添加 chat 函数 -> $ProfilePath"
+    Write-Host "[3/5] 已添加 chat 函数 -> $ProfilePath"
 }
 
 # 3) Stop hook（任务完成通知）
@@ -83,7 +94,7 @@ foreach ($entry in $stops) {
 }
 
 if ($already) {
-    Write-Host '[3/4] settings.json 中已有 notify-done Stop 钩子，跳过'
+    Write-Host '[4/5] settings.json 中已有 notify-done Stop 钩子，跳过'
 } else {
     $newEntry = [pscustomobject]@{
         hooks = @(
@@ -101,21 +112,45 @@ if ($already) {
     }
     $json = $settings | ConvertTo-Json -Depth 32
     [System.IO.File]::WriteAllText($settingsPath, $json, (New-Object System.Text.UTF8Encoding($false)))
-    Write-Host '[3/4] 已向 settings.json 添加 Stop 通知钩子（原文件备份为 settings.json.bak）'
+    Write-Host '[4/5] 已向 settings.json 添加 Stop 通知钩子（原文件备份为 settings.json.bak）'
 }
 
 # 4) BurntToast（通知依赖）
 if ($SkipToastModule) {
-    Write-Host '[4/4] 跳过 BurntToast 检查'
+    Write-Host '[5/5] 跳过 BurntToast 检查'
 } else {
-    $mod = Get-Module -ListAvailable -Name BurntToast
-    if ($mod) {
-        Write-Host '[4/4] BurntToast 已安装'
+    # 通知实际由 pwsh 7 弹出（notify-done.ps1 会自动转交），BurntToast 需装在 pwsh 7 的模块路径。
+    # 优先用 pwsh 7 安装（其 PowerShellGet 能正常引导 NuGet provider），否则退回当前 PowerShell。
+    $pwshExe = (Get-Command pwsh.exe -ErrorAction SilentlyContinue).Source
+    if (-not $pwshExe) {
+        $pwshCands = @(
+            (Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'),
+            (Join-Path ${env:ProgramFiles(x86)} 'PowerShell\7\pwsh.exe'),
+            (Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\pwsh.exe')
+        )
+        $pwshExe = $pwshCands | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+    }
+    $burntInstalled = [bool](Get-Module -ListAvailable -Name BurntToast)
+    if (-not $burntInstalled -and $pwshExe) {
+        $burntInstalled = [bool](& $pwshExe -NoProfile -Command "Get-Module -ListAvailable -Name BurntToast" 2>$null)
+    }
+
+    if ($burntInstalled) {
+        Write-Host '[5/5] BurntToast 已安装'
+    } elseif ($pwshExe) {
+        Write-Host '[5/5] 未检测到 BurntToast，用 pwsh 7 为当前用户安装...'
+        $setup = "[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; Set-PSRepository -Name PSGallery -InstallationPolicy Trusted -ErrorAction SilentlyContinue; Install-Module BurntToast -Scope CurrentUser -Force -AllowClobber -ErrorAction Stop"
+        & $pwshExe -NoProfile -Command $setup
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host '[5/5] BurntToast 安装完成'
+        } else {
+            Write-Warning 'BurntToast 自动安装失败，请手动运行: Install-Module BurntToast -Scope CurrentUser -Force'
+        }
     } else {
-        Write-Host '[4/4] 未检测到 BurntToast，尝试为当前用户安装...'
+        Write-Host '[5/5] 未检测到 BurntToast，尝试用当前 PowerShell 安装...'
         try {
             Install-Module -Name BurntToast -Scope CurrentUser -Force -AllowClobber -Confirm:$false -ErrorAction Stop
-            Write-Host '[4/4] BurntToast 安装完成'
+            Write-Host '[5/5] BurntToast 安装完成'
         } catch {
             Write-Warning ('自动安装 BurntToast 失败: ' + $_.Exception.Message)
             Write-Host '  请手动运行: Install-Module BurntToast -Scope CurrentUser -Force'
