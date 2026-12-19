@@ -21,7 +21,7 @@ cd claude-code-tools
 `install.ps1` 会：
 
 1. 把 `tools/` 复制到 `%USERPROFILE%\.claude\tools\`，`commands/` 复制到 `%USERPROFILE%\.claude\commands\`
-2. 在你的 PowerShell 配置（`$PROFILE`）里加上 `chat` 函数
+2. 在你的 PowerShell 配置（`$PROFILE`）里加上 `chat` 和 `chatx` 函数，并安装 `ClaudeChatX` 自动加载模块
 3. 往 `%USERPROFILE%\.claude\settings.json` 里加入 `Stop` 钩子（原文件会备份为 `settings.json.bak`）
 
 安装完成后**重开一个 PowerShell 窗口**，`chat` 即可使用；**重启 Claude Code**，`/forkwin` 即可使用。
@@ -30,10 +30,18 @@ cd claude-code-tools
 
 ## 使用
 
+### /codex-sync：同步本机 Codex 项目
+
+需要 Python 3.9+ 和 Git Bash。安装后在 Claude Code 里运行 /codex-sync，更新项目目录和已完成的本地对话。同步会跳过子代理，保留 Claude 中的续聊。如果 Codex 又有新内容，已续聊的记录会保留，新版本另存。
+
+在 PowerShell 输入 chatx，用 ↑↓ 选择，→ 展开，← 收起，Enter 打开。按 / 输入中文搜索项目或标题。项目下优先显示可恢复的会话。“仅索引”表示本机缺少对话正文。同步只读取本机数据。
+
 ### chat：跨目录找会话
 
 ```powershell
-chat                  # 列出最近会话并进入选择器（↑↓ 选择 / 直接打字筛选 / Esc 退出 / Enter 打开）
+chat                  # 按最近使用时间列出会话
+chatx                 # 展开项目树，查看 Codex 项目和其他 Claude 会话
+chatx Codex           # 只看 Codex 项目树
 chat 3                # 直接打开列表里的第 3 个
 chat 关键词            # 先按关键词筛选（标题/首句/最近一句/目录/ID），再进选择器
 chat 关键词 -Content   # 连会话正文一起搜索（较慢）
@@ -104,15 +112,17 @@ Copy-Item commands\* "$env:USERPROFILE\.claude\commands\" -Force
 # 2. 在 $PROFILE 里加上：
 #    function chat { & (Join-Path $env:USERPROFILE '.claude\tools\chat.ps1') @args }
 
+#    function chatx { & (Join-Path $env:USERPROFILE '.claude\tools\chat.ps1') -ProjectTree @args }
+
 # 3. 把上面的 Stop 钩子 JSON 片段合并进 ~/.claude/settings.json
 ```
 
 ## 卸载
 
 1. 仅旧版用户需删除旧版注册的 `HKCU\Software\Classes\claude-focus`。
-2. 从 `$PROFILE` 里删掉 `function chat ...` 那一行
+2. 从 `$PROFILE` 里删掉 `function chat ...` 和 `function chatx ...` 两行，移除配置文件同目录下的 `Modules/ClaudeChatX/ClaudeChatX.psm1`
 3. 从 `~/.claude/settings.json` 里删掉 `notify-done.ps1` 对应的 Stop 钩子
-4. 删除 `~/.claude/tools/` 下的 `chat.ps1`、`forkwin.sh`、`notify-done.ps1`、`focus-terminal.ps1`、`terminal-util.ps1`、`focus-protocol.vbs` 以及 `~/.claude/commands/forkwin.md`
+4. 删除 `~/.claude/tools/` 下的 `chat.ps1`、`forkwin.sh`、`notify-done.ps1`、`focus-terminal.ps1`、`terminal-util.ps1`、`focus-protocol.vbs` 以及 `codex-sync.py`，删除 `~/.claude/commands/` 下的 `forkwin.md` 和 `codex-sync.md`
 
 ## 目录结构
 
@@ -120,8 +130,10 @@ Copy-Item commands\* "$env:USERPROFILE\.claude\commands\" -Force
 claude-code-tools/
 ├── install.ps1              # 一键安装
 ├── commands/
+│   ├── codex-sync.md        # 同步本机 Codex 会话
 │   └── forkwin.md           # /forkwin 斜杠命令（Claude Code 会自动加载 ~/.claude/commands/）
 └── tools/
+    ├── codex-sync.py        # 导入对话与项目索引
     ├── chat.ps1             # 会话查找/恢复（PowerShell）
     ├── forkwin.sh           # 新窗口 fork 会话（Git Bash）
     ├── notify-done.ps1      # Stop 钩子：弹通知

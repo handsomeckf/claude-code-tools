@@ -3,7 +3,7 @@
     安装 claude-code-tools 到 Claude Code 用户目录（默认 ~/.claude）。
 .DESCRIPTION
     1. 复制 tools/ 和 commands/ 到 ~/.claude/
-    2. 在 PowerShell 配置文件中加入 chat 函数
+    2. 在 PowerShell 配置文件中加入 chat 和 chatx 函数
     3. 在 ~/.claude/settings.json 中加入任务完成通知的 Stop 钩子
 .EXAMPLE
     .\install.ps1
@@ -50,6 +50,20 @@ function chat { & (Join-Path $env:USERPROFILE '.claude\tools\chat.ps1') @args }
 '@
     Add-Content -LiteralPath $ProfilePath -Value $chatBlock -Encoding UTF8
     Write-Host "[2/3] 已添加 chat 函数 -> $ProfilePath"
+}
+
+$chatxBlock = 'function chatx { & (Join-Path $env:USERPROFILE ''.claude\tools\chat.ps1'') -ProjectTree @args }'
+if ($profileText -notmatch '(?m)^\s*function\s+chatx\b') {
+    Add-Content -LiteralPath $ProfilePath -Value ([Environment]::NewLine + $chatxBlock) -Encoding UTF8
+    Write-Host "[2/3] 已添加 chatx 函数 -> $ProfilePath"
+}
+
+# Allow existing PowerShell windows to discover chatx without reloading their profile.
+if ($profileDir) {
+    $moduleDir = Join-Path $profileDir 'Modules\ClaudeChatX'
+    New-Item -ItemType Directory -Force -Path $moduleDir | Out-Null
+    $moduleFile = Join-Path $moduleDir 'ClaudeChatX.psm1'
+    Set-Content -LiteralPath $moduleFile -Value @($chatxBlock, 'Export-ModuleMember -Function chatx') -Encoding UTF8
 }
 
 # 3) Stop hook（任务完成通知）
@@ -113,6 +127,6 @@ try {
 
 Write-Host ''
 Write-Host '安装完成！' -ForegroundColor Green
-Write-Host '  - 重开一个 PowerShell 窗口后即可使用: chat'
+Write-Host '  - 重开一个 PowerShell 窗口后即可使用: chat / chatx'
 Write-Host '  - 重启 Claude Code 后即可使用:    /forkwin'
 Write-Host '  - Claude 停止时自动弹出任务完成通知'

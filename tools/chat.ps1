@@ -17,6 +17,9 @@ param(
     [switch]$First,
     [switch]$All,
     [switch]$Content,
+    [switch]$Codex,
+    [switch]$ProjectTree,
+    [switch]$Flat,
     [switch]$Gui,
     [switch]$DryRun,
     [int]$Limit = 25
@@ -440,6 +443,177 @@ function Start-Picker($Sessions, [int]$Count) {
     }
 }
 
+function Get-ChatProjects($Sessions, $Catalog, [bool]$OnlyCodex) {
+    $lookup = @{}
+    foreach ($session in $Sessions) { $lookup[$session.Id] = $session }
+    $linked = @{}
+    foreach ($group in $Catalog) {
+        $children = foreach ($entry in $group.items) {
+            $session = $lookup[[string]$entry.sid]
+            if ($session) { $linked[$session.Id] = $true }
+            $status = if ($session) { '' } elseif ($entry.status) { $entry.status } else { '未同步' }
+            [pscustomobject]@{
+                Title = $entry.title
+                Session = $session
+                Status = $status
+                Last = [DateTimeOffset]::FromUnixTimeSeconds($entry.updated).LocalDateTime
+            }
+        }
+        [pscustomobject]@{ Name = $group.name; Source = 'Codex'; Items = @($children | Sort-Object @{ Expression = { [bool]$_.Status } }, @{ Expression = { $_.Last }; Descending = $true }) }
+    }
+    if (!$OnlyCodex) {
+        $others = $Sessions | Where-Object { !$linked.ContainsKey($_.Id) }
+        foreach ($group in ($others | Group-Object Project | Sort-Object { $_.Group[0].Last } -Descending)) {
+            $children = foreach ($session in $group.Group) {
+                [pscustomobject]@{ Title = $session.Title; Session = $session; Status = ''; Last = $session.Last }
+            }
+            [pscustomobject]@{ Name = $group.Name; Source = 'Claude'; Items = @($children | Sort-Object @{ Expression = { [bool]$_.Status } }, @{ Expression = { $_.Last }; Descending = $true }) }
+        }
+    }
+}
+
+function Get-ProjectRows($Groups, $Expanded, [string]$Query) {
+    $pattern = '*' + [WildcardPattern]::Escape($Query) + '*'
+    for ($i = 0; $i -lt $Groups.Count; $i++) {
+        $group = $Groups[$i]
+        $children = $group.Items
+        if ($Query -and $group.Name -notlike $pattern) {
+            $children = @($children | Where-Object {
+                $_.Title -like $pattern -or ($_.Session -and $_.Session.First -like $pattern)
+            })
+            if (!$children.Count) { continue }
+        }
+        $parent = [pscustomobject]@{
+            Index = $i; Group = $group; Child = $null
+            Count = $children.Count; Open = [bool]$Expanded[$i]
+        }
+        $parent
+        if ($parent.Open) {
+            foreach ($child in $children) {
+                [pscustomobject]@{ Index = $i; Group = $group; Child = $child }
+            }
+        }
+    }
+}
+
+function Format-ProjectRow($Row, [int]$Width) {
+    if (!$Row.Child) {
+        $marker = if (!$Row.Count) { '·' } elseif ($Row.Open) { '▼' } else { '▶' }
+        $suffix = "  $($Row.Count)  $($Row.Group.Source)"
+        $name = Fit $Row.Group.Name ($Width - 3 - $suffix.Length)
+        return " $marker $name$suffix"
+    }
+    $child = $Row.Child
+    $suffix = if ($child.Status) { "  [$($child.Status)]" } else { '  ' + (Format-When $child.Last) }
+    $name = Fit $child.Title ($Width - 5 - (Get-DisplayWidth $suffix))
+    return "     $name$suffix"
+}
+
+function Show-ChatProjects($Groups, [bool]$Interactive) {
+    $expanded = @{}
+    $width = [Math]::Max(28, [Math]::Min((Get-ConsoleWidth) - 1, 140))
+    if (!$Interactive) {
+        for ($i = 0; $i -lt $Groups.Count; $i++) { $expanded[$i] = $true }
+        foreach ($row in (Get-ProjectRows $Groups $expanded '')) {
+            Write-Host (Format-ProjectRow $row $width)
+        }
+        return
+    }
+    $fg = [Console]::ForegroundColor
+    $bg = [Console]::BackgroundColor
+    $frame = [pscustomobject]@{ Lines = $null }
+    $selected = 0
+    $top = 0
+    $query = ''
+    $notice = ''
+    try {
+        [Console]::CursorVisible = $false
+        [Console]::Clear()
+        while ($true) {
+            $rows = @(Get-ProjectRows $Groups $expanded $query)
+            $selected = [Math]::Max(0, [Math]::Min($selected, $rows.Count - 1))
+            $current = if ($rows.Count) { $rows[$selected] }
+            $height = [Math]::Max(1, [Math]::Min((Get-ConsoleHeight), 50) - 5)
+            $top = [Math]::Max(0, [Math]::Min($top, $rows.Count - $height))
+            $top = [Math]::Min($selected, [Math]::Max($top, $selected - $height + 1))
+            $lines = @(
+                [pscustomobject]@{ T = Fit "项目与会话   搜索  $query" $width; Fg = 'White'; Bg = $bg }
+                [pscustomobject]@{ T = Fit '↑↓ 选择   ← 收起   → 展开   Enter 打开   / 中文搜索   Esc 返回' $width; Fg = 'DarkGray'; Bg = $bg }
+                for ($i = $top; $i -lt $top + $height; $i++) {
+                    $row = if ($i -lt $rows.Count) { $rows[$i] }
+                    $line = if ($row) { Format-ProjectRow $row $width } else { '' }
+                    $color = if (!$row.Child) { 'Cyan' } elseif ($row.Child.Status) { 'DarkGray' } else { 'Gray' }
+                    $active = $row -and $i -eq $selected
+                    [pscustomobject]@{
+                        T = Pad-Display $line $width
+                        Fg = if ($active) { 'Black' } else { $color }
+                        Bg = if ($active) { 'Cyan' } else { $bg }
+                    }
+                }
+                $hint = if ($notice) { $notice }
+                    elseif (!$current) { '没有匹配结果' }
+                    elseif ($current.Child.Status) { "$($current.Group.Name) · $($current.Child.Status) · 暂无可恢复的对话正文" }
+                    elseif ($current.Child) { "$($current.Group.Name) · $($current.Child.Session.Project) · $($current.Child.Session.Count) 条提问" }
+                    else { "$($current.Group.Name) · $($current.Count) 个会话" }
+                [pscustomobject]@{ T = Fit $hint $width; Fg = 'Yellow'; Bg = $bg }
+            )
+            Draw-Frame $frame $lines
+            $key = [Console]::ReadKey($true)
+            $notice = ''
+            $oldQuery = $query
+            switch ($key.Key.ToString()) {
+                'UpArrow' { $selected-- }
+                'DownArrow' { $selected++ }
+                'PageUp' { $selected -= $height }
+                'PageDown' { $selected += $height }
+                'Home' { $selected = 0 }
+                'End' { $selected = $rows.Count - 1 }
+                'LeftArrow' {
+                    if ($current) {
+                        while ($rows[$selected].Child) { $selected-- }
+                        $expanded[$current.Index] = $false
+                    }
+                }
+                'RightArrow' {
+                    if ($current.Count -and !$current.Child) { $expanded[$current.Index] = $true }
+                }
+                'Enter' {
+                    if ($current.Child.Session) { return $current.Child.Session }
+                    if ($current -and !$current.Child -and $current.Count) { $expanded[$current.Index] = !$current.Open }
+                    elseif ($current -and !$current.Child) { $notice = '这个项目暂时没有会话' }
+                }
+                'Escape' {
+                    if (!$query) { return }
+                    $query = ''
+                }
+                'Backspace' { if ($query) { $query = $query.Substring(0, $query.Length - 1) } }
+                default {
+                    if ($key.KeyChar -eq '/') {
+                        [Console]::CursorVisible = $true
+                        Write-Host ''
+                        $query = [string](Read-Host '搜索项目或会话')
+                        [Console]::CursorVisible = $false
+                        [Console]::Clear()
+                        $frame.Lines = $null
+                    } elseif ([int]$key.KeyChar -ge 32) { $query += $key.KeyChar }
+                }
+            }
+            if ($query -cne $oldQuery) {
+                $selected = 0
+                $expanded.Clear()
+                if ($query) {
+                    for ($i = 0; $i -lt $Groups.Count; $i++) { $expanded[$i] = $true }
+                }
+            }
+        }
+    } finally {
+        [Console]::CursorVisible = $true
+        [Console]::ForegroundColor = $fg
+        [Console]::BackgroundColor = $bg
+        [Console]::Clear()
+    }
+}
+
 # ---------------- 主流程 ----------------
 
 # 1) sessionId -> 文件路径
@@ -579,6 +753,22 @@ function Open-Session($target) {
     & claude --resume $target.Id
 }
 
+# Synced projects use desktop project IDs, independent of the resume directory.
+$catalogPath = Join-Path $root 'codex-projects.json'
+$onlyCodex = ($Codex -and !$Search) -or ($Search -eq 'Codex' -and !$Content)
+if ($ProjectTree -and !$Flat -and !$Gui -and !$First -and !$Open -and !$Content -and (!$Search -or $onlyCodex)) {
+    if (Test-Path -LiteralPath $catalogPath) {
+        $catalog = @(Get-Content -LiteralPath $catalogPath -Raw -Encoding UTF8 | ConvertFrom-Json)
+        $groups = @(Get-ChatProjects $allSessions $catalog $onlyCodex)
+        $interactive = (Test-Interactive) -and !$DryRun
+        $choice = Show-ChatProjects $groups $interactive
+        if ($choice) { Open-Session $choice }
+        return
+    } elseif ($onlyCodex) {
+        Write-Host '请先在 Claude Code 执行 /codex-sync 建立项目索引。' -ForegroundColor Yellow
+        return
+    }
+}
 # 5) chat 3 —— 按编号直接打开
 if ($Search -and ($Search -match '^\d{1,3}$') -and -not $Open -and -not $Content) {
     $n = [int]$Search
@@ -607,6 +797,13 @@ if ($Search) {
             }
         }
     }
+}
+if ($Codex -and (Test-Path -LiteralPath $catalogPath)) {
+    $codexIds = @{}
+    foreach ($group in (Get-Content -LiteralPath $catalogPath -Raw -Encoding UTF8 | ConvertFrom-Json)) {
+        foreach ($item in $group.items) { if ($item.sid) { $codexIds[$item.sid] = $true } }
+    }
+    $sessions = @($sessions | Where-Object { $codexIds.ContainsKey($_.Id) })
 }
 $sessions = @($sessions | Sort-Object Last -Descending)
 
