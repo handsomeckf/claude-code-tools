@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | **chat** | `chat` | 跨目录查找 / 恢复 Claude Code 会话（带交互式选择器，支持关键词、中文搜索、表格窗口） |
 | **forkwin** | `/forkwin` | 把当前对话 fork 到新的终端窗口（上下文相同、独立继续，原对话不受影响） |
-| **完成通知** | 自动 | Claude 任务结束时弹出 Windows Toast 通知，点击通知直接跳回对应的终端标签页 |
+| **完成通知** | 自动 | Claude 完成回答时显示桌面卡片，点击返回对应的终端窗口 |
 
 > 仅支持 Windows（依赖 PowerShell、Windows Terminal、Git Bash）。已在 Windows 11 + Windows PowerShell 5.1 / PowerShell 7 下测试。
 
@@ -21,10 +21,8 @@ cd claude-code-tools
 `install.ps1` 会：
 
 1. 把 `tools/` 复制到 `%USERPROFILE%\.claude\tools\`，`commands/` 复制到 `%USERPROFILE%\.claude\commands\`
-2. 注册 `claude-focus://` 协议（点击通知后跳回终端的动作）
-3. 在你的 PowerShell 配置（`$PROFILE`）里加上 `chat` 函数
-4. 往 `%USERPROFILE%\.claude\settings.json` 里加入 `Stop` 钩子（原文件会备份为 `settings.json.bak`）
-5. 检查并安装 `BurntToast` 模块（弹出通知用；失败的话手动执行 `Install-Module BurntToast -Scope CurrentUser -Force`）
+2. 在你的 PowerShell 配置（`$PROFILE`）里加上 `chat` 函数
+3. 往 `%USERPROFILE%\.claude\settings.json` 里加入 `Stop` 钩子（原文件会备份为 `settings.json.bak`）
 
 安装完成后**重开一个 PowerShell 窗口**，`chat` 即可使用；**重启 Claude Code**，`/forkwin` 即可使用。
 
@@ -70,9 +68,9 @@ chat ... -DryRun      # 只显示将要执行的命令，不真正打开
 
 安装器在 `~/.claude/settings.json` 里加入了 `Stop` 钩子，Claude 结束回答时自动执行 `notify-done.ps1`：
 
-- 找到运行当前 Claude 会话的 Windows Terminal 标签页
-- 用 `BurntToast` 弹出通知
-- **点击通知**通过 `claude-focus://` 协议触发：由 `wscript.exe` 静默运行 `focus-protocol.vbs` → `focus-terminal.ps1`，把对应标签页带到前台（不会弹出多余的窗口）
+- 记录当前 Claude 会话所在的终端进程和启动时间。
+- 通过 Windows PowerShell 和 WPF 在桌面右下角显示卡片，30 秒后自动关闭。
+- 点击卡片返回对应的 Windows Terminal 窗口，点击右上角的 × 可直接关闭。
 
 手动配置的话，`settings.json` 片段如下（路径按实际改）：
 
@@ -94,7 +92,7 @@ chat ... -DryRun      # 只显示将要执行的命令，不真正打开
 }
 ```
 
-> 提示：如果同时有多个会话，通知只聚焦“触发这条通知的那个会话”的终端页。
+> 终端进程已退出时，点击卡片会直接关闭。
 
 ## 手动安装（不跑 install.ps1）
 
@@ -103,20 +101,15 @@ chat ... -DryRun      # 只显示将要执行的命令，不真正打开
 Copy-Item tools\*    "$env:USERPROFILE\.claude\tools\"    -Force
 Copy-Item commands\* "$env:USERPROFILE\.claude\commands\" -Force
 
-# 2. 注册 claude-focus:// 协议（点击通知跳回终端）：
-#    在 HKCU\Software\Classes\claude-focus 下建键，默认值 "URL:claude-focus Protocol"，
-#    加空字符串值 "URL Protocol"；再建 \shell\open\command，默认值：
-#    wscript.exe "<tools路径>\focus-protocol.vbs" "%1"
-
-# 3. 在 $PROFILE 里加上：
+# 2. 在 $PROFILE 里加上：
 #    function chat { & (Join-Path $env:USERPROFILE '.claude\tools\chat.ps1') @args }
 
-# 4. 把上面的 Stop 钩子 JSON 片段合并进 ~/.claude/settings.json
+# 3. 把上面的 Stop 钩子 JSON 片段合并进 ~/.claude/settings.json
 ```
 
 ## 卸载
 
-1. 删除注册表 `HKCU\Software\Classes\claude-focus`
+1. 仅旧版用户需删除旧版注册的 `HKCU\Software\Classes\claude-focus`。
 2. 从 `$PROFILE` 里删掉 `function chat ...` 那一行
 3. 从 `~/.claude/settings.json` 里删掉 `notify-done.ps1` 对应的 Stop 钩子
 4. 删除 `~/.claude/tools/` 下的 `chat.ps1`、`forkwin.sh`、`notify-done.ps1`、`focus-terminal.ps1`、`terminal-util.ps1`、`focus-protocol.vbs` 以及 `~/.claude/commands/forkwin.md`
@@ -132,9 +125,8 @@ claude-code-tools/
     ├── chat.ps1             # 会话查找/恢复（PowerShell）
     ├── forkwin.sh           # 新窗口 fork 会话（Git Bash）
     ├── notify-done.ps1      # Stop 钩子：弹通知
-    ├── focus-protocol.vbs   # claude-focus:// 协议处理器：静默拉起 focus-terminal
-    ├── focus-terminal.ps1   # 点击通知后聚焦对应终端标签页
-    └── terminal-util.ps1    # 窗口/进程工具函数（被 focus-terminal 共用）
+    ├── focus-terminal.ps1   # 兼容旧版的聚焦脚本
+    └── terminal-util.ps1    # 定位终端进程和聚焦窗口
 ```
 
 ## License
